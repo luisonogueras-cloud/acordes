@@ -487,6 +487,27 @@
     background:var(--paper); color:var(--ink); min-width:0; flex:1 1 160px;
   }
   .record-btn.riff-small{ width:auto; padding:11px 14px; }
+
+  /* ---------- acordes como tablatura ---------- */
+  .ct-bar{ display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px; }
+  .ct-opts{ display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px; }
+  .seg{ display:inline-flex; border:1px solid var(--wire); border-radius:10px; overflow:hidden; background:var(--panel); }
+  .seg button{ border:none; background:none; height:36px; padding:0 16px; font-weight:600; font-size:.86rem; color:var(--ink-soft); cursor:pointer; }
+  .seg button + button{ border-left:1px solid var(--wire); }
+  .seg button[aria-pressed="true"]{ background:var(--signal-tint); color:var(--signal-strong); }
+  .ct-nudge{ width:34px; height:34px; border:1px solid var(--wire); border-radius:9px; background:var(--panel); color:var(--ink); font-size:1.1rem; cursor:pointer; margin-left:4px; }
+  .ct-nudge:hover{ border-color:var(--signal); }
+  .ct-area{
+    position:relative; height:clamp(260px, 52vh, 560px); overflow-y:auto; overflow-x:hidden;
+    background:var(--sheet); border:1px solid var(--wire); border-radius:12px; scroll-behavior:smooth;
+  }
+  .ct-area .tab-row{ position:relative; z-index:1; }
+  .ct-area .tab-row svg{ display:block; }
+  .t-cname{ fill:var(--signal-strong); font-family:var(--font-brand); font-size:13px; font-weight:700; }
+  .t-cname.min{ fill:var(--spark-strong); }
+  .t-cname.nc{ fill:var(--ink-soft); font-family:var(--font-mono); font-size:11px; font-weight:500; }
+  .ct-hint{ padding:8px 4px 0; margin:0; }
+  .ct-riff{ margin-top:12px; font-size:.86rem; }
 </style>
 
 
@@ -786,7 +807,30 @@
         <div class="playhead" id="playhead"></div>
       </div>
 
-      <div>
+      <div class="ct-bar">
+        <div class="seg" role="group" aria-label="Cómo ver los acordes">
+          <button type="button" id="ct-view-tab" aria-pressed="true">Tablatura</button>
+          <button type="button" id="ct-view-list" aria-pressed="false">Lista</button>
+        </div>
+        <div class="ct-opts" id="ct-opts">
+          <select class="gp-select" id="ct-inst" aria-label="Instrumento">
+            <option value="guitar">Guitarra</option>
+            <option value="bass">Bajo</option>
+          </select>
+          <label class="ctrl" for="ct-bpm">Tempo <input class="loop-in" type="number" id="ct-bpm" min="50" max="220" step="1" value="100"> BPM</label>
+          <span class="ctrl">Inicio del compás
+            <button class="ct-nudge" id="ct-prev" type="button" aria-label="Mover el inicio del compás un pulso atrás">‹</button><button class="ct-nudge" id="ct-next" type="button" aria-label="Mover el inicio del compás un pulso adelante">›</button>
+          </span>
+        </div>
+      </div>
+
+      <div id="ct-tabview">
+        <div class="ct-area" id="ct-area"><div class="tab-cursor" id="ct-cursor"></div></div>
+        <div class="player-hint ct-hint" id="ct-hint">Toca un pulso para saltar ahí. Si los compases no cuadran con la canción, ajusta el tempo o mueve el inicio del compás.</div>
+        <button class="record-btn ct-riff" id="ct-to-riff" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 11a7 7 0 0 1-14 0M12 18v3"/></svg> ¿Quieres un riff nota por nota? Tócalo tú en «Convertir mi riff»</button>
+      </div>
+
+      <div id="ct-listview" hidden>
         <div class="transcript-head">
           <div class="transcript-title">Progresión detectada</div>
           <div class="copy-row">
@@ -914,15 +958,20 @@
     }
   }
 
-  // ---------- chord templates ----------
+  // ---------- chord vocabulary ----------
+  // Nombres como los escriben los guitarristas: bemoles para Eb, Ab y Bb.
+  var NOTE_DISPLAY = ["C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B"];
+  function chordLabel(root, quality){ return NOTE_DISPLAY[root] + (quality === "min" ? "m" : ""); }
+
   var TEMPLATES = [];
   (function buildTemplates(){
     for (var root = 0; root < 12; root++){
-      var maj = new Float32Array(12); maj[root] = 1; maj[(root+4)%12] = 1; maj[(root+7)%12] = 1;
-      var min = new Float32Array(12); min[root] = 1; min[(root+3)%12] = 1; min[(root+7)%12] = 1;
-      normalizeVec(maj); normalizeVec(min);
-      TEMPLATES.push({ name: NOTE_NAMES[root], quality: "maj", vec: maj });
-      TEMPLATES.push({ name: NOTE_NAMES[root] + "m", quality: "min", vec: min });
+      [["maj", 4], ["min", 3]].forEach(function(q){
+        var v = new Float32Array(12);
+        v[root] = 1; v[(root + q[1]) % 12] = 0.85; v[(root + 7) % 12] = 0.85;
+        normalizeVec(v);
+        TEMPLATES.push({ name: chordLabel(root, q[0]), root: root, quality: q[0], vec: v });
+      });
     }
   })();
 
@@ -933,48 +982,16 @@
     for (var j = 0; j < v.length; j++) v[j] /= sum;
   }
 
-  function matchChord(chroma, energy, maxEnergy){
-    if (energy < 0.045 * maxEnergy){
-      return { name: "N.C.", quality: "n" };
-    }
-    var norm = new Float32Array(12);
-    var sum = 0;
-    for (var i = 0; i < 12; i++) sum += chroma[i] * chroma[i];
-    sum = Math.sqrt(sum) || 1;
-    for (var j = 0; j < 12; j++) norm[j] = chroma[j] / sum;
-
-    var best = null, bestScore = -1;
-    for (var t = 0; t < TEMPLATES.length; t++){
-      var tmpl = TEMPLATES[t];
-      var score = 0;
-      for (var k = 0; k < 12; k++) score += norm[k] * tmpl.vec[k];
-      if (score > bestScore){ bestScore = score; best = tmpl; }
-    }
-    if (bestScore < 0.35) return { name: "N.C.", quality: "n" };
-    return { name: best.name, quality: best.quality };
-  }
-
   // ---------- analysis ----------
-  var FRAME_SIZE = 4096;
+  var FRAME_SIZE = 8192;   // ventana larga: separa bien las notas graves (B2 vs Bb2)
   var HOP = 2048;
   var MAX_SECONDS = 240;
+  var SWITCH_PENALTY = 1.4; // cuánto "cuesta" cambiar de acorde: evita saltos cada segundo
+  var MIN_SEG = 0.45;
 
   var hann = new Float32Array(FRAME_SIZE);
   for (var hIdx = 0; hIdx < FRAME_SIZE; hIdx++){
     hann[hIdx] = 0.5 - 0.5 * Math.cos((2 * Math.PI * hIdx) / (FRAME_SIZE - 1));
-  }
-
-  function buildBinPitchClassMap(sampleRate){
-    var map = new Int8Array(FRAME_SIZE / 2 + 1);
-    for (var b = 0; b <= FRAME_SIZE / 2; b++){
-      var freq = (b * sampleRate) / FRAME_SIZE;
-      if (freq < 60 || freq > 5000){ map[b] = -1; continue; }
-      var midi = 69 + 12 * Math.log2(freq / 440);
-      var pc = Math.round(midi) % 12;
-      if (pc < 0) pc += 12;
-      map[b] = pc;
-    }
-    return map;
   }
 
   function downmix(audioBuffer){
@@ -993,155 +1010,226 @@
     return m + ":" + (sec < 10 ? "0" : "") + sec;
   }
 
-  // returns a promise resolving to { segments, duration, truncated }
+  // Cromagrama por picos espectrales con interpolación: cada pico se asigna a la nota
+  // más cercana solo si cae cerca del centro del semitono (evita que B se cuele como Bb).
+  function frameChroma(re, im, mags, sampleRate){
+    var half = FRAME_SIZE / 2, i;
+    for (i = 0; i <= half; i++) mags[i] = Math.sqrt(re[i] * re[i] + im[i] * im[i]);
+    var chroma = new Float32Array(12), bass = new Float32Array(12), energy = 0;
+    var binHz = sampleRate / FRAME_SIZE;
+    var lo = Math.max(2, Math.floor(55 / binHz)), hi = Math.min(half - 2, Math.ceil(4200 / binHz));
+    var peakMax = 0;
+    for (i = lo; i <= hi; i++) if (mags[i] > peakMax) peakMax = mags[i];
+    var floor = peakMax * 0.02;
+    for (i = lo; i <= hi; i++){
+      var m = mags[i];
+      energy += m;
+      if (m < floor || m <= mags[i - 1] || m < mags[i + 1]) continue;
+      var a = Math.log(mags[i - 1] + 1e-9), b = Math.log(m + 1e-9), c = Math.log(mags[i + 1] + 1e-9);
+      var den = a - 2 * b + c, delta = den ? 0.5 * (a - c) / den : 0;
+      if (delta > 0.5 || delta < -0.5) delta = 0;
+      var freq = (i + delta) * binHz;
+      var midi = 69 + 12 * Math.log2(freq / 440);
+      var near = Math.round(midi), dev = Math.abs(midi - near);
+      if (dev > 0.35) continue;
+      var pc = ((near % 12) + 12) % 12;
+      var w = Math.sqrt(m) * (1 - dev * 2);
+      // los armónicos altos pesan menos que las fundamentales
+      if (freq > 1800) w *= 0.5;
+      chroma[pc] += w;
+      if (freq < 260) bass[pc] += w;
+    }
+    return { chroma: chroma, bass: bass, energy: energy };
+  }
+
+  // Ritmo: flujo espectral → autocorrelación → BPM y fase del pulso
+  function estimateBeat(samples, maxSamples, sampleRate, onProgress){
+    return new Promise(function(resolve){
+      var N = 1024, H = 512, fps = sampleRate / H;
+      var nF = Math.max(2, Math.floor((maxSamples - N) / H));
+      var env = new Float32Array(nF);
+      var re = new Float32Array(N), im = new Float32Array(N), prev = new Float32Array(N / 2), win = new Float32Array(N);
+      for (var k = 0; k < N; k++) win[k] = 0.5 - 0.5 * Math.cos(2 * Math.PI * k / (N - 1));
+      var f = 0;
+      function chunk(){
+        var end = Math.min(nF, f + 400);
+        for (; f < end; f++){
+          var st = f * H;
+          for (var i = 0; i < N; i++){ re[i] = (samples[st + i] || 0) * win[i]; im[i] = 0; }
+          fftInPlace(re, im);
+          var flux = 0;
+          for (var b = 1; b < N / 2; b++){
+            var mg = Math.log(1 + 100 * Math.sqrt(re[b] * re[b] + im[b] * im[b]));
+            var d = mg - prev[b];
+            if (d > 0) flux += d;
+            prev[b] = mg;
+          }
+          env[f] = flux;
+        }
+        if (onProgress) onProgress(f / nF);
+        if (f < nF) setTimeout(chunk, 0); else resolve(finishBeat(env, fps));
+      }
+      chunk();
+    });
+  }
+
+  function finishBeat(env, fps){
+    var n = env.length, i, W = Math.round(fps * 0.4);
+    var acc = 0, clean = new Float32Array(n), q = [];
+    // quitar la tendencia (media móvil) y quedarnos con los golpes
+    var cum = new Float64Array(n + 1);
+    for (i = 0; i < n; i++) cum[i + 1] = cum[i] + env[i];
+    for (i = 0; i < n; i++){
+      var a = Math.max(0, i - W), b = Math.min(n, i + W + 1);
+      var mean = (cum[b] - cum[a]) / (b - a);
+      clean[i] = Math.max(0, env[i] - mean);
+    }
+    var minL = Math.floor(fps * 60 / 180), maxL = Math.ceil(fps * 60 / 60);
+    var best = -1, bestL = Math.round(fps * 60 / 100), scores = [];
+    for (var L = minL; L <= maxL; L++){
+      var s = 0;
+      for (i = 0; i + L < n; i++) s += clean[i] * clean[i + L];
+      s /= (n - L);
+      var bpm = 60 * fps / L;
+      var w = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 110) / 0.8, 2));
+      scores[L] = s;
+      if (s * w > best){ best = s * w; bestL = L; }
+    }
+    // afinar el periodo con interpolación parabólica
+    var lag = bestL;
+    if (scores[bestL - 1] !== undefined && scores[bestL + 1] !== undefined){
+      var y0 = scores[bestL - 1], y1 = scores[bestL], y2 = scores[bestL + 1], dd = y0 - 2 * y1 + y2;
+      if (dd < 0) lag = bestL + 0.5 * (y0 - y2) / dd;
+    }
+    var bpmOut = 60 * fps / lag;
+    while (bpmOut > 165) bpmOut /= 2;
+    while (bpmOut < 65) bpmOut *= 2;
+    var period = fps * 60 / bpmOut;
+    // fase: dónde caen los golpes
+    var bestP = 0, bestS = -1;
+    for (var p = 0; p < period; p += 1){
+      var sum = 0;
+      for (var t = p; t < n; t += period) sum += clean[Math.round(t)] || 0;
+      if (sum > bestS){ bestS = sum; bestP = p; }
+    }
+    return { bpm: Math.round(bpmOut * 10) / 10, phase: bestP / fps };
+  }
+
+  // returns a promise resolving to { segments, duration, truncated, bpm, beatPhase }
   function analyzeBuffer(audioBuffer, onProgress){
     return new Promise(function(resolve){
       var sampleRate = audioBuffer.sampleRate;
       var samples = downmix(audioBuffer);
       var maxSamples = Math.min(samples.length, MAX_SECONDS * sampleRate);
       var truncated = samples.length > maxSamples;
-      var binMap = buildBinPitchClassMap(sampleRate);
 
       var totalFrames = Math.max(1, Math.floor((maxSamples - FRAME_SIZE) / HOP) + 1);
       var frames = new Array(totalFrames);
-
-      var re = new Float32Array(FRAME_SIZE);
-      var im = new Float32Array(FRAME_SIZE);
-      var maxEnergySeen = 0;
-
-      var frameIdx = 0;
+      var re = new Float32Array(FRAME_SIZE), im = new Float32Array(FRAME_SIZE), mags = new Float32Array(FRAME_SIZE / 2 + 1);
+      var maxEnergySeen = 0, frameIdx = 0;
 
       function processChunk(){
-        var chunkEnd = Math.min(totalFrames, frameIdx + 40);
+        var chunkEnd = Math.min(totalFrames, frameIdx + 24);
         for (; frameIdx < chunkEnd; frameIdx++){
           var start = frameIdx * HOP;
           for (var i = 0; i < FRAME_SIZE; i++){
             var s = start + i < samples.length ? samples[start + i] : 0;
-            re[i] = s * hann[i];
-            im[i] = 0;
+            re[i] = s * hann[i]; im[i] = 0;
           }
           fftInPlace(re, im);
-
-          var chroma = new Float32Array(12);
-          var energy = 0;
-          var half = FRAME_SIZE / 2;
-          for (var b = 1; b <= half; b++){
-            var pc = binMap[b];
-            if (pc < 0) continue;
-            var mag = Math.sqrt(re[b] * re[b] + im[b] * im[b]);
-            chroma[pc] += mag;
-            energy += mag;
-          }
-          if (energy > maxEnergySeen) maxEnergySeen = energy;
-          frames[frameIdx] = { chroma: chroma, energy: energy, t: start / sampleRate };
+          var fc = frameChroma(re, im, mags, sampleRate);
+          if (fc.energy > maxEnergySeen) maxEnergySeen = fc.energy;
+          frames[frameIdx] = { chroma: fc.chroma, bass: fc.bass, energy: fc.energy, t: (start + FRAME_SIZE / 2 - HOP / 2) / sampleRate };
         }
-
-        if (onProgress) onProgress(frameIdx / totalFrames);
-
-        if (frameIdx < totalFrames){
-          setTimeout(processChunk, 0);
-        } else {
-          finish();
-        }
+        if (onProgress) onProgress(0.75 * frameIdx / totalFrames);
+        if (frameIdx < totalFrames) setTimeout(processChunk, 0); else decode();
       }
 
-      function finish(){
-        // classify
-        var labels = new Array(totalFrames);
+      function decode(){
+        var S = TEMPLATES.length, NC = S; // estado extra: sin acorde
+        var em = new Array(totalFrames);
         for (var f = 0; f < totalFrames; f++){
-          var m = matchChord(frames[f].chroma, frames[f].energy, maxEnergySeen);
-          labels[f] = m;
-        }
-
-        // majority-filter smoothing
-        var WIN = 7;
-        var half2 = Math.floor(WIN / 2);
-        var smoothed = new Array(totalFrames);
-        for (var i2 = 0; i2 < totalFrames; i2++){
-          var counts = {};
-          for (var w = -half2; w <= half2; w++){
-            var idx = i2 + w;
-            if (idx < 0 || idx >= totalFrames) continue;
-            var key = labels[idx].name;
-            counts[key] = (counts[key] || 0) + 1;
+          var fr = frames[f], row = new Float32Array(S + 1);
+          var quiet = fr.energy < 0.04 * maxEnergySeen;
+          // suavizado corto del croma (±2 cuadros) antes de comparar
+          var c = new Float32Array(12), bs = new Float32Array(12);
+          for (var w = -2; w <= 2; w++){
+            var g = frames[f + w]; if (!g) continue;
+            var k = w === 0 ? 1 : 0.6;
+            for (var p = 0; p < 12; p++){ c[p] += g.chroma[p] * k; bs[p] += g.bass[p] * k; }
           }
-          var bestKey = labels[i2].name, bestCount = -1;
-          for (var key2 in counts){
-            if (counts[key2] > bestCount){ bestCount = counts[key2]; bestKey = key2; }
+          normalizeVec(c);
+          var bmax = 0; for (p = 0; p < 12; p++) if (bs[p] > bmax) bmax = bs[p];
+          for (var t = 0; t < S; t++){
+            var tm = TEMPLATES[t], sc = 0;
+            for (p = 0; p < 12; p++) sc += c[p] * tm.vec[p];
+            if (bmax > 0) sc += 0.12 * bs[tm.root] / bmax;
+            row[t] = quiet ? 0 : sc;
           }
-          // find full object matching bestKey near i2
-          smoothed[i2] = bestKey === labels[i2].name ? labels[i2] : findByName(labels, i2, bestKey, half2);
+          row[NC] = quiet ? 1 : 0.45;
+          em[f] = row;
         }
-
-        // run-length encode into segments
-        var segs = [];
-        for (var s = 0; s < totalFrames; s++){
-          var lab = smoothed[s];
-          if (segs.length && segs[segs.length - 1].name === lab.name){
-            segs[segs.length - 1].endFrame = s;
-            addChroma(segs[segs.length - 1], frames[s].chroma);
-          } else {
-            var seg = { name: lab.name, quality: lab.quality, startFrame: s, endFrame: s, chromaSum: new Float32Array(12), count: 0 };
-            addChroma(seg, frames[s].chroma);
-            segs.push(seg);
+        // Viterbi: el camino de acordes más probable con penalización por cambiar
+        var score = new Float32Array(S + 1), back = new Array(totalFrames);
+        for (var s0 = 0; s0 <= S; s0++) score[s0] = em[0][s0];
+        for (f = 1; f < totalFrames; f++){
+          var bestPrev = 0;
+          for (s0 = 1; s0 <= S; s0++) if (score[s0] > score[bestPrev]) bestPrev = s0;
+          var nb = new Int16Array(S + 1), ns = new Float32Array(S + 1);
+          for (s0 = 0; s0 <= S; s0++){
+            var stay = score[s0], jump = score[bestPrev] - SWITCH_PENALTY;
+            if (stay >= jump){ ns[s0] = stay + em[f][s0]; nb[s0] = s0; }
+            else { ns[s0] = jump + em[f][s0]; nb[s0] = bestPrev; }
           }
+          score = ns; back[f] = nb;
         }
+        var last = 0;
+        for (s0 = 1; s0 <= S; s0++) if (score[s0] > score[last]) last = s0;
+        var path = new Int16Array(totalFrames);
+        path[totalFrames - 1] = last;
+        for (f = totalFrames - 1; f > 0; f--) path[f - 1] = back[f][path[f]];
 
         var duration = maxSamples / sampleRate;
-
-        function frameTime(idx, isEnd){
-          if (idx >= totalFrames - 1) return duration;
-          return frames[idx].t + (isEnd ? HOP / sampleRate : 0);
-        }
-
-        var built = segs.map(function(seg){
-          return {
-            name: seg.name,
-            quality: seg.quality,
-            start: frames[seg.startFrame].t,
-            end: frameTime(seg.endFrame, true),
-            chroma: avgChroma(seg)
-          };
-        });
-
-        // merge very short segments into previous (or next if first)
-        var MIN_DUR = 0.28;
-        var merged = [];
-        for (var mi = 0; mi < built.length; mi++){
-          var cur = built[mi];
-          var dur = cur.end - cur.start;
-          if (dur < MIN_DUR && merged.length){
-            merged[merged.length - 1].end = cur.end;
-          } else if (dur < MIN_DUR && !merged.length && built.length > 1){
-            built[mi + 1].start = cur.start;
+        var segs = [];
+        for (f = 0; f < totalFrames; f++){
+          var st = path[f];
+          var tStart = f === 0 ? 0 : frames[f].t;
+          if (segs.length && segs[segs.length - 1].state === st){
+            var sg = segs[segs.length - 1];
+            for (p = 0; p < 12; p++) sg.chromaSum[p] += frames[f].chroma[p];
           } else {
-            merged.push(cur);
+            var tpl = st === NC ? null : TEMPLATES[st];
+            var ch = new Float32Array(12);
+            for (p = 0; p < 12; p++) ch[p] = frames[f].chroma[p];
+            if (segs.length) segs[segs.length - 1].end = tStart;
+            segs.push({ state: st, name: tpl ? tpl.name : "N.C.", root: tpl ? tpl.root : -1,
+                        quality: tpl ? tpl.quality : "n", start: tStart, end: duration, chromaSum: ch });
           }
         }
-        if (merged.length && merged[merged.length - 1].end < duration){
-          merged[merged.length - 1].end = duration;
+        // juntar trocitos muy cortos con el vecino
+        var merged = [];
+        segs.forEach(function(sg){
+          var prevSeg = merged[merged.length - 1];
+          if (prevSeg && (sg.end - sg.start < MIN_SEG || prevSeg.name === sg.name)){
+            prevSeg.end = sg.end;
+            for (var q = 0; q < 12; q++) prevSeg.chromaSum[q] += sg.chromaSum[q];
+          } else merged.push(sg);
+        });
+        if (merged.length > 1 && merged[0].end - merged[0].start < MIN_SEG){
+          merged[1].start = 0; merged.shift();
         }
+        merged.forEach(function(sg){
+          var out = sg.chromaSum, mx = 0;
+          for (var q = 0; q < 12; q++) if (out[q] > mx) mx = out[q];
+          sg.chroma = new Float32Array(12);
+          for (q = 0; q < 12; q++) sg.chroma[q] = mx ? out[q] / mx : 0;
+          delete sg.chromaSum; delete sg.state;
+        });
 
-        resolve({ segments: merged, duration: duration, truncated: truncated });
-      }
-
-      function addChroma(seg, chroma){
-        for (var i = 0; i < 12; i++) seg.chromaSum[i] += chroma[i];
-        seg.count++;
-      }
-      function avgChroma(seg){
-        var out = new Float32Array(12);
-        for (var i = 0; i < 12; i++) out[i] = seg.count ? seg.chromaSum[i] / seg.count : 0;
-        var mx = Math.max.apply(null, out) || 1;
-        for (var j = 0; j < 12; j++) out[j] = out[j] / mx;
-        return out;
-      }
-      function findByName(labels, center, name, half2){
-        for (var w = 0; w <= half2; w++){
-          if (labels[center + w] && labels[center + w].name === name) return labels[center + w];
-          if (labels[center - w] && labels[center - w].name === name) return labels[center - w];
-        }
-        return labels[center];
+        estimateBeat(samples, maxSamples, sampleRate, function(p){ if (onProgress) onProgress(0.75 + 0.25 * p); })
+          .then(function(beat){
+            resolve({ segments: merged, duration: duration, truncated: truncated, bpm: beat.bpm, beatPhase: beat.phase });
+          });
       }
 
       processChunk();
@@ -1259,7 +1347,7 @@
     fill.dataset.note = n;
     var label = document.createElement("div");
     label.className = "meter-label";
-    label.textContent = n.replace("#", "♯");
+    label.textContent = NOTE_DISPLAY[NOTE_NAMES.indexOf(n)].replace("#", "♯");
     col.appendChild(fill); col.appendChild(label);
     els.meter.appendChild(col);
   });
@@ -1325,6 +1413,7 @@
     }
 
     updateActive(0);
+    ctFromResult(result);
   }
   var MAX_SECONDS_LABEL = "4 minutos";
 
@@ -1344,7 +1433,7 @@
       els.readoutChord.textContent = found.seg.name;
       els.readoutChord.classList.toggle("is-minor", found.seg.quality === "min");
       meterFills.forEach(function(fill, i){
-        var v = found.seg.chroma[i] || 0;
+        var v = found.seg.quality === "n" ? 0 : (found.seg.chroma[i] || 0);
         fill.style.height = (6 + v * 90) + "%";
         fill.classList.toggle("active", v > 0.55);
       });
@@ -1354,6 +1443,252 @@
     }
     els.readoutTime.textContent = secondsToLabel(t) + " / " + secondsToLabel(state.duration);
   }
+
+
+  // ---------- acordes como tablatura ----------
+  // Formas de acorde para guitarra, de la 6ª cuerda (mi grave) a la 1ª; -1 = no se toca.
+  var OPEN_SHAPES = {
+    "C": [-1, 3, 2, 0, 1, 0], "D": [-1, -1, 0, 2, 3, 2], "E": [0, 2, 2, 1, 0, 0], "G": [3, 2, 0, 0, 0, 3],
+    "A": [-1, 0, 2, 2, 2, 0], "Am": [-1, 0, 2, 2, 1, 0], "Em": [0, 2, 2, 0, 0, 0], "Dm": [-1, -1, 0, 2, 3, 1]
+  };
+  function guitarShape(root, quality){
+    var name = chordLabel(root, quality);
+    if (OPEN_SHAPES[name]) return OPEN_SHAPES[name];
+    var fe = (root - 4 + 12) % 12, fa = (root - 9 + 12) % 12, minor = quality === "min";
+    if (fe === 0) fe = 12; if (fa === 0) fa = 12;
+    if (fe <= fa){ // cejilla con forma de Mi
+      return minor ? [fe, fe + 2, fe + 2, fe, fe, fe] : [fe, fe + 2, fe + 2, fe + 1, fe, fe];
+    }
+    // cejilla con forma de La
+    return minor ? [-1, fa, fa + 2, fa + 2, fa + 1, fa] : [-1, fa, fa + 2, fa + 2, fa + 2, fa];
+  }
+  function guitarNotes(root, quality){
+    var sh = guitarShape(root, quality), out = [];
+    for (var i = 0; i < 6; i++) if (sh[i] >= 0) out.push({ s: 6 - i, f: sh[i] });
+    return out;
+  }
+  // Bajo: la raíz en la cuerda más grave posible, sin pasar del traste 4.
+  function bassNotes(root){
+    var fE = (root - 4 + 12) % 12, fA = (root - 9 + 12) % 12, fD = (root - 2 + 12) % 12;
+    if (fE <= 4) return [{ s: 4, f: fE }];
+    if (fA <= 4) return [{ s: 3, f: fA }];
+    return [{ s: 2, f: fD }];
+  }
+
+  var ct = { inst: "guitar", bpm: 100, phase: 0, shift: 0, autoDown: 0, view: "tab",
+             tStart: 0, spb: 0.6, startIdx: 0, slots: [], nMeasures: 0,
+             slotX: [], slotRow: [], rowEls: [], cur: -1, lastRow: -1, raf: 0, renderedW: 0 };
+  var ctEls = {
+    area: document.getElementById("ct-area"),
+    cursor: document.getElementById("ct-cursor"),
+    inst: document.getElementById("ct-inst"),
+    bpm: document.getElementById("ct-bpm"),
+    prev: document.getElementById("ct-prev"),
+    next: document.getElementById("ct-next"),
+    viewTab: document.getElementById("ct-view-tab"),
+    viewList: document.getElementById("ct-view-list"),
+    tabView: document.getElementById("ct-tabview"),
+    listView: document.getElementById("ct-listview"),
+    opts: document.getElementById("ct-opts")
+  };
+
+  function chordBetween(t0, t1){
+    var best = null, bestOv = 0;
+    for (var i = 0; i < state.segments.length; i++){
+      var sg = state.segments[i];
+      if (sg.end <= t0) continue;
+      if (sg.start >= t1) break;
+      var ov = Math.min(t1, sg.end) - Math.max(t0, sg.start);
+      if (ov > bestOv){ bestOv = ov; best = sg; }
+    }
+    return best && best.quality !== "n" ? best : null;
+  }
+
+  function ctFromResult(result){
+    ct.bpm = result.bpm || 100;
+    ct.phase = result.beatPhase || 0;
+    ct.shift = 0;
+    ctEls.bpm.value = Math.round(ct.bpm);
+    ctBuild(true);
+  }
+
+  function ctBuild(findDownbeat){
+    var spb = 60 / ct.bpm;
+    ct.spb = spb;
+    // primer pulso dentro del primer pulso de la grabación
+    var t0 = ct.phase % spb; if (t0 < 0) t0 += spb;
+    ct.tStart = t0;
+    var nBeats = Math.max(1, Math.ceil((state.duration - t0) / spb));
+    var beats = [];
+    for (var k = 0; k < nBeats; k++) beats.push(chordBetween(t0 + k * spb, t0 + (k + 1) * spb));
+    if (findDownbeat){
+      // el "1" del compás: donde caen más cambios de acorde
+      var counts = [0, 0, 0, 0];
+      for (k = 1; k < nBeats; k++){
+        var a = beats[k - 1], b = beats[k];
+        if ((a ? a.name : "") !== (b ? b.name : "")) counts[k % 4] += 1;
+      }
+      var d = 0; for (var q = 1; q < 4; q++) if (counts[q] > counts[d]) d = q;
+      ct.autoDown = d;
+    }
+    var down = ((ct.autoDown + ct.shift) % 4 + 4) % 4;
+    ct.startIdx = down > 0 ? down - 4 : 0;
+    var total = nBeats - ct.startIdx;
+    ct.nMeasures = Math.max(1, Math.ceil(total / 4));
+    ct.slots = [];
+    for (var j = 0; j < ct.nMeasures * 4; j++){
+      var bi = j + ct.startIdx;
+      ct.slots.push({ chord: bi >= 0 && bi < nBeats ? beats[bi] : null, t: t0 + bi * spb });
+    }
+    // quitar compases vacíos al principio y al final
+    function emptyM(i){ for (var z = 0; z < 4; z++) if (ct.slots[i * 4 + z].chord) return false; return true; }
+    while (ct.nMeasures > 1 && emptyM(0)){ ct.slots.splice(0, 4); ct.startIdx += 4; ct.nMeasures--; }
+    while (ct.nMeasures > 1 && emptyM(ct.nMeasures - 1)){ ct.slots.splice(-4, 4); ct.nMeasures--; }
+    ctRender();
+  }
+
+  function ctRender(){
+    if (ct.view !== "tab" || !els.results.classList.contains("show")) return;
+    var W = ctEls.area.clientWidth;
+    if (!W || !ct.slots.length) return;
+    ct.renderedW = W;
+    Array.prototype.slice.call(ctEls.area.querySelectorAll(".tab-row")).forEach(function(r){ r.parentNode.removeChild(r); });
+    var bass = ct.inst === "bass", NS = bass ? 4 : 6, names = bass ? ["G", "D", "A", "E"] : ["e", "B", "G", "D", "A", "E"];
+    var LEFT = 30, PAD = 12, CTOP = 40, G = 14, STF = G * (NS - 1), staffB = CTOP + STF, H = CTOP + STF + 34;
+    var BEAT = W < 520 ? 40 : 52, MW = 4 * BEAT + PAD * 2;
+    var avail = W - LEFT - 8;
+    var perRow = Math.max(1, Math.floor(avail / MW));
+    var mw = avail / perRow;
+    ct.slotX = []; ct.slotRow = []; ct.rowEls = []; ct.cur = -1; ct.lastRow = -1;
+    ctEls.cursor.style.height = (STF + 16) + "px";
+
+    for (var r = 0; r * perRow < ct.nMeasures; r++){
+      var m0 = r * perRow, m1 = Math.min(ct.nMeasures, m0 + perRow), endX = LEFT + (m1 - m0) * mw;
+      var bg = [], lines = [], fg = [];
+      ["T", "A", "B"].forEach(function(ch, k){ fg.push('<text class="t-clef" x="14" y="' + (CTOP + STF * (0.5 + k) / 3 + 4) + '">' + ch + '</text>'); });
+      for (var s = 0; s < NS; s++){
+        var yy = CTOP + s * G;
+        lines.push('<line class="t-line" x1="' + LEFT + '" y1="' + yy + '" x2="' + endX + '" y2="' + yy + '"/>');
+        if (r === 0) fg.push('<text class="t-clef" x="' + (LEFT - 8) + '" y="' + (yy + 4) + '" style="font-size:9px;font-weight:500">' + names[s] + '</text>');
+      }
+      lines.push('<line class="t-bar" x1="' + LEFT + '" y1="' + CTOP + '" x2="' + LEFT + '" y2="' + staffB + '"/>');
+      for (var m = m0; m < m1; m++){
+        var x = LEFT + (m - m0) * mw;
+        fg.push('<text class="t-mnum" x="' + (x + 3) + '" y="' + (CTOP - 7) + '">' + (m + 1) + '</text>');
+        var bw = (mw - PAD * 2) / 4; ct.bw = bw;
+        for (var bt = 0; bt < 4; bt++){
+          var j = m * 4 + bt, slot = ct.slots[j], ex = x + PAD + bw * (bt + 0.5);
+          ct.slotX[j] = ex; ct.slotRow[j] = r;
+          bg.push('<rect class="t-hit" data-slot="' + j + '" x="' + (ex - bw / 2) + '" y="' + (CTOP - 34) + '" width="' + bw + '" height="' + (STF + 64) + '"/>');
+          var prevC = j > 0 ? ct.slots[j - 1].chord : undefined, c = slot.chord;
+          var changed = j === 0 || (prevC ? prevC.name : "") !== (c ? c.name : "");
+          if (changed || bt === 0){
+            if (c) fg.push('<text class="t-cname' + (c.quality === "min" ? " min" : "") + '" x="' + (ex - 5) + '" y="' + (CTOP - 20) + '">' + c.name + '</text>');
+            else if (changed) fg.push('<text class="t-cname nc" x="' + (ex - 5) + '" y="' + (CTOP - 20) + '">N.C.</text>');
+          }
+          var g = ['<g class="t-ev" id="ctev-' + j + '">'];
+          var play = c && (bass || changed || bt === 0 || bt === 2);
+          if (play){
+            var notes = bass ? bassNotes(c.root) : guitarNotes(c.root, c.quality);
+            notes.forEach(function(n){
+              var y = CTOP + (n.s - 1) * G, tw = n.f > 9 ? 16 : 10;
+              g.push('<rect class="t-bg" x="' + (ex - tw / 2) + '" y="' + (y - 6) + '" width="' + tw + '" height="12"/>');
+              g.push('<text class="t-fret" x="' + ex + '" y="' + (y + 0.5) + '">' + n.f + '</text>');
+            });
+            var y0 = staffB + 7;
+            g.push('<line class="t-stem" x1="' + ex + '" y1="' + y0 + '" x2="' + ex + '" y2="' + (y0 + 14) + '"/>');
+          } else if (!c){
+            g.push('<rect class="t-rest" x="' + (ex - 5) + '" y="' + (CTOP + STF / 2 - 2) + '" width="10" height="4"/>');
+          }
+          g.push('</g>');
+          fg.push(g.join(""));
+        }
+        var xe = x + mw, isEnd = m === ct.nMeasures - 1;
+        lines.push('<line class="t-bar' + (isEnd ? ' end' : '') + '" x1="' + xe + '" y1="' + CTOP + '" x2="' + xe + '" y2="' + staffB + '"/>');
+      }
+      var div = document.createElement("div");
+      div.className = "tab-row";
+      div.innerHTML = '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">' + bg.join("") + lines.join("") + fg.join("") + '</svg>';
+      ctEls.area.appendChild(div);
+      ct.rowEls.push(div);
+    }
+    ct.CTOP = CTOP;
+    ctCursor(els.audio.currentTime || 0, true);
+  }
+
+  function ctSlotAt(t){
+    var j = Math.floor((t - ct.tStart) / ct.spb) - ct.startIdx;
+    return Math.max(0, Math.min(ct.slots.length - 1, j));
+  }
+
+  function ctCursor(t, force){
+    if (ct.view !== "tab" || !ct.rowEls.length) return;
+    var j = ctSlotAt(t), row = ct.slotRow[j], rowEl = ct.rowEls[row];
+    if (!rowEl) return;
+    var frac = Math.max(0, Math.min(1, (t - ct.slots[j].t) / ct.spb));
+    var x0 = ct.slotX[j], x1 = (j + 1 < ct.slots.length && ct.slotRow[j + 1] === row) ? ct.slotX[j + 1] : x0 + ct.bw;
+    var x = x0 + (x1 - x0) * (els.audio.paused ? 0 : frac);
+    ctEls.cursor.style.transform = "translate(" + x.toFixed(1) + "px," + (rowEl.offsetTop + ct.CTOP - 8) + "px)";
+    if (j !== ct.cur || force){
+      var old = ct.cur >= 0 && document.getElementById("ctev-" + ct.cur);
+      if (old) old.classList.remove("on");
+      var nw = document.getElementById("ctev-" + j);
+      if (nw) nw.classList.add("on");
+      ct.cur = j;
+    }
+    if (row !== ct.lastRow){
+      ct.lastRow = row;
+      if (!els.audio.paused){
+        var target = rowEl.offsetTop - 8;
+        try { ctEls.area.scrollTo({ top: target, behavior: "smooth" }); } catch (e) { ctEls.area.scrollTop = target; }
+      }
+    }
+  }
+
+  function ctLoop(){
+    cancelAnimationFrame(ct.raf);
+    if (els.audio.paused) return;
+    ct.raf = requestAnimationFrame(ctLoop);
+    ctCursor(els.audio.currentTime);
+  }
+  els.audio.addEventListener("play", ctLoop);
+  els.audio.addEventListener("pause", function(){ cancelAnimationFrame(ct.raf); ctCursor(els.audio.currentTime, true); });
+  els.audio.addEventListener("seeked", function(){ ct.lastRow = -1; ctCursor(els.audio.currentTime, true); });
+
+  ctEls.area.addEventListener("click", function(e){
+    var hit = e.target.closest ? e.target.closest(".t-hit") : null;
+    if (!hit) return;
+    var slot = ct.slots[+hit.getAttribute("data-slot")];
+    if (!slot) return;
+    var t = Math.max(0, Math.min(state.duration - 0.05, slot.t));
+    els.audio.currentTime = t;
+    updateActive(t);
+    ctCursor(t, true);
+  });
+
+  function setCtView(v){
+    ct.view = v;
+    ctEls.viewTab.setAttribute("aria-pressed", String(v === "tab"));
+    ctEls.viewList.setAttribute("aria-pressed", String(v === "list"));
+    ctEls.tabView.hidden = v !== "tab";
+    ctEls.listView.hidden = v !== "list";
+    ctEls.opts.hidden = v !== "tab";
+    if (v === "tab") ctRender();
+  }
+  ctEls.viewTab.addEventListener("click", function(){ setCtView("tab"); });
+  ctEls.viewList.addEventListener("click", function(){ setCtView("list"); });
+  ctEls.inst.addEventListener("change", function(){ ct.inst = ctEls.inst.value; ctRender(); });
+  ctEls.bpm.addEventListener("change", function(){
+    var v = parseFloat(ctEls.bpm.value);
+    if (!(v >= 50 && v <= 220)){ ctEls.bpm.value = Math.round(ct.bpm); return; }
+    // mantener el mismo pulso de referencia y recalcular los compases
+    ct.bpm = v; ctBuild(true);
+  });
+  ctEls.prev.addEventListener("click", function(){ ct.shift -= 1; ctBuild(false); });
+  ctEls.next.addEventListener("click", function(){ ct.shift += 1; ctBuild(false); });
+  window.addEventListener("resize", function(){
+    if (ct.view === "tab" && Math.abs(ctEls.area.clientWidth - ct.renderedW) > 4) ctRender();
+  });
 
   els.audio.addEventListener("timeupdate", function(){ updateActive(els.audio.currentTime); });
   els.audio.addEventListener("ended", function(){
@@ -1562,6 +1897,7 @@
     tabTuner.setAttribute("aria-selected", String(which === "tuner"));
     if (which !== "chords"){ els.audio.pause(); els.playIcon.style.display = ""; els.pauseIcon.style.display = "none"; }
     if (which !== "tuner") stopTuner();
+    if (which === "chords") ctRender();
     if (which !== "tabs"){ if (tp && tp.playing) pauseTabs(); if (gp && gp.api && gp.playing) gp.api.pause(); }
     else if (tp) { renderTab(); }
   }
@@ -3204,6 +3540,11 @@
   routeFromHash();
 
   // ---------- boot with synthetic demo ----------
+  document.getElementById("ct-to-riff").addEventListener("click", function(){
+    go("tabs", "#tablaturas"); showTabScreen("riff");
+    try { window.scrollTo({ top: 0 }); } catch (e) {}
+  });
+
   function boot(){
     var demoBuffer;
     makeDemoBuffer().then(function(buf){
