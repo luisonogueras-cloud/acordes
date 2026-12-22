@@ -1937,6 +1937,7 @@
       var ctx = new AudioCtx();
       return ctx.decodeAudioData(buf.slice(0)).then(function(audioBuffer){
         ctx.close();
+        setPlaybackBoost(null);
         return analyzeBuffer(audioBuffer, setProgress).then(function(result){
           hideProgress();
           renderResult(result, file.name.length > 28 ? file.name.slice(0, 25) + "…" : file.name);
@@ -2001,7 +2002,7 @@
 
   function startMicRecording(){
     clearError();
-    navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream){
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }).then(function(stream){
       beginRecording(stream, "Grabación en vivo (micrófono)");
     }).catch(function(){
       showError("No se pudo acceder al micrófono. Revisa los permisos del navegador para este sitio.");
@@ -2010,7 +2011,7 @@
 
   function startTabCapture(){
     clearError();
-    navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }).then(function(stream){
+    navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false } }).then(function(stream){
       var audioTracks = stream.getAudioTracks();
       stream.getVideoTracks().forEach(function(t){ t.stop(); });
       if (!audioTracks.length){
@@ -2028,6 +2029,31 @@
     if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
   }
 
+  // Las grabaciones con el micrófono de una laptop salen bajitas: al reproducirlas
+  // les subimos el volumen según su pico, para que se oigan como la canción.
+  var boost = { ctx: null, gain: null };
+  function setPlaybackBoost(audioBuffer){
+    var g = 1;
+    if (audioBuffer){
+      var d = audioBuffer.getChannelData(0), pk = 0;
+      for (var i = 0; i < d.length; i += 4){ var v = d[i] < 0 ? -d[i] : d[i]; if (v > pk) pk = v; }
+      g = pk > 0 ? Math.min(10, 0.9 / pk) : 1;
+      if (g < 1) g = 1;
+    }
+    try {
+      if (!boost.ctx){
+        if (g === 1) return;
+        var AC = window.AudioContext || window.webkitAudioContext;
+        boost.ctx = new AC();
+        var src = boost.ctx.createMediaElementSource(els.audio);
+        boost.gain = boost.ctx.createGain();
+        src.connect(boost.gain); boost.gain.connect(boost.ctx.destination);
+      }
+      boost.gain.gain.value = g;
+    } catch (e) {}
+  }
+  els.audio.addEventListener("play", function(){ if (boost.ctx && boost.ctx.state === "suspended") boost.ctx.resume(); });
+
   function handleRecordedBlob(blob, resultLabel){
     clearError();
     els.fileRow.style.display = "flex";
@@ -2042,6 +2068,7 @@
       var ctx = new AudioCtx();
       return ctx.decodeAudioData(buf.slice(0)).then(function(audioBuffer){
         ctx.close();
+        setPlaybackBoost(audioBuffer);
         return analyzeBuffer(audioBuffer, setProgress).then(function(result){
           hideProgress();
           renderResult(result, resultLabel || "Grabación en vivo");
