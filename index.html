@@ -507,6 +507,10 @@
   .t-cname.min{ fill:var(--spark-strong); }
   .t-cname.nc{ fill:var(--ink-soft); font-family:var(--font-mono); font-size:11px; font-weight:500; }
   .ct-hint{ padding:8px 4px 0; margin:0; }
+  .ct-start b{ font-family:var(--font-mono); color:var(--ink); font-weight:700; }
+  .ct-btn{ height:34px; padding:0 12px; border:1px solid var(--signal); border-radius:9px; background:var(--signal-tint); color:var(--signal-strong); font-weight:700; font-size:.82rem; cursor:pointer; margin-left:4px; }
+  .ct-btn:hover{ background:var(--signal); color:#fff; }
+  .ct-intro{ fill:var(--ink-soft); font-family:var(--font-ui); font-size:11px; font-style:italic; }
   .ct-riff{ margin-top:12px; font-size:.86rem; }
 </style>
 
@@ -822,6 +826,10 @@
             <option value="2">Bajo en corcheas</option>
           </select>
           <label class="ctrl" for="ct-bpm">Tempo <input class="loop-in" type="number" id="ct-bpm" min="50" max="220" step="1" value="100"> BPM</label>
+          <span class="ctrl ct-start">Empieza en <b id="ct-start-lbl">0:00</b>
+            <button class="ct-btn" id="ct-start-here" type="button" title="Dale play y tócalo cuando entre la banda, justo en el primer golpe">Empieza aquí</button>
+            <button class="link-btn" id="ct-start-auto" type="button" hidden>Automático</button>
+          </span>
           <span class="ctrl">Inicio del compás
             <button class="ct-nudge" id="ct-prev" type="button" aria-label="Mover el inicio del compás un pulso atrás">‹</button><button class="ct-nudge" id="ct-next" type="button" aria-label="Mover el inicio del compás un pulso adelante">›</button>
           </span>
@@ -830,7 +838,7 @@
 
       <div id="ct-tabview">
         <div class="ct-area" id="ct-area"><div class="tab-cursor" id="ct-cursor"></div></div>
-        <div class="player-hint ct-hint" id="ct-hint">Toca un pulso para saltar ahí. Si los compases no cuadran con la canción, ajusta el tempo o mueve el inicio del compás.</div>
+        <div class="player-hint ct-hint" id="ct-hint">Toca un pulso para saltar ahí. Si la canción tiene una intro sin ritmo y la tab arranca antes de tiempo, dale play y toca «Empieza aquí» en el primer golpe de la banda. Si los compases no cuadran, ajusta el tempo o mueve el inicio del compás.</div>
         <button class="record-btn ct-riff" id="ct-to-riff" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 11a7 7 0 0 1-14 0M12 18v3"/></svg> ¿Quieres un riff nota por nota? Tócalo tú en «Convertir mi riff»</button>
       </div>
 
@@ -1565,7 +1573,10 @@
     tabView: document.getElementById("ct-tabview"),
     listView: document.getElementById("ct-listview"),
     opts: document.getElementById("ct-opts"),
-    rhythm: document.getElementById("ct-rhythm")
+    rhythm: document.getElementById("ct-rhythm"),
+    startLbl: document.getElementById("ct-start-lbl"),
+    startHere: document.getElementById("ct-start-here"),
+    startAuto: document.getElementById("ct-start-auto")
   };
 
   function chordBetween(t0, t1){
@@ -1592,6 +1603,41 @@
     return n ? sum / n >= ct.lowThr : true;
   }
 
+  // ¿Dónde entra la música con ritmo? Un efecto que va subiendo (sin golpes) no cuenta:
+  // buscamos el primer tramo donde los golpes son parecidos a los del resto de la canción.
+  function detectMusicStart(env, fps){
+    if (!env || env.length < fps * 6) return 0;
+    var n = env.length, W = Math.round(fps * 2), cum = new Float64Array(n + 1), i;
+    for (i = 0; i < n; i++) cum[i + 1] = cum[i] + env[i];
+    var m = Math.max(1, n - W), r = new Float32Array(m);
+    for (i = 0; i < m; i++) r[i] = (cum[Math.min(n, i + W)] - cum[i]) / W;
+    var sorted = Array.prototype.slice.call(r).sort(function(a, b){ return a - b; });
+    var ref = sorted[Math.floor(sorted.length * 0.6)] || 0;
+    if (!ref) return 0;
+    var es = Array.prototype.slice.call(env).sort(function(a, b){ return a - b; });
+    var peak = es[Math.floor(es.length * 0.98)] || 1;
+    var hold = Math.round(fps * 4);
+    for (i = 0; i < m; i++){
+      if (r[i] < 0.2 * ref) continue;
+      var ok = 0, cnt = 0;
+      for (var j = i; j < Math.min(m, i + hold); j += Math.max(1, Math.round(fps / 4))){ cnt++; if (r[j] >= 0.15 * ref) ok++; }
+      if (cnt && ok / cnt >= 0.8){
+        // el primer golpe fuerte dentro de esa ventana
+        // primer golpe de verdad: uno que se acerque a los golpes fuertes de la canción
+        var best = i, lim = Math.min(n, i + W * 2), k;
+        for (k = i; k < lim; k++) if (env[k] >= 0.35 * peak){ best = k; break; }
+        var t = best / fps;
+        return t < 1.0 ? 0 : t;
+      }
+    }
+    return 0;
+  }
+
+  function setStartLabel(){
+    ctEls.startLbl.textContent = secondsToLabel(ct.startT) + (ct.startManual ? "" : (ct.startT > 0 ? " (auto)" : ""));
+    ctEls.startAuto.hidden = !ct.startManual;
+  }
+
   function ctFromResult(result){
     ct.bpm = result.bpm || 100;
     ct.phase = result.beatPhase || 0;
@@ -1603,6 +1649,10 @@
       ct.lowThr = lv[Math.floor(lv.length * 0.9)] * 0.15;
     }
     ct.shift = 0;
+    ct.startManual = false;
+    ct.startAutoT = detectMusicStart(ct.env, ct.fps);
+    ct.startT = ct.startAutoT;
+    setStartLabel();
     ctEls.bpm.value = Math.round(ct.bpm);
     ctBuild(true);
   }
@@ -1611,13 +1661,22 @@
     var spb = 60 / ct.bpm;
     ct.spb = spb;
     // tiempos de cada pulso: seguidos sobre la canción; si no hay datos, rejilla fija
-    var bt = ct.env ? dpBeats(ct.env, ct.fps, ct.bpm) : [];
-    if (bt.length < 2){
-      var t0 = ct.phase % spb; if (t0 < 0) t0 += spb;
-      bt = []; for (var tt = t0; tt < state.duration; tt += spb) bt.push(tt);
-      if (!bt.length) bt.push(0);
+    var st = ct.startT || 0, sf = Math.floor(st * ct.fps), bt = [];
+    if (ct.env && ct.env.length - sf > ct.fps * 2){
+      bt = dpBeats(ct.env.subarray(sf), ct.fps, ct.bpm).map(function(x){ return x + sf / ct.fps; });
     }
-    while (bt[0] - spb > -0.05) bt.unshift(Math.max(0, bt[0] - spb));
+    if (bt.length < 2){
+      var t0 = st > 0 ? st : (ct.phase % spb + spb) % spb;
+      bt = []; for (var tt = t0; tt < state.duration; tt += spb) bt.push(tt);
+      if (!bt.length) bt.push(t0);
+    }
+    if (ct.startManual){
+      // el toque de la persona marca el 1 del primer compás
+      while (bt.length && bt[0] < st - spb * 0.35) bt.shift();
+      if (!bt.length || bt[0] - st > spb * 0.35) bt.unshift(st); else bt[0] = st;
+    } else {
+      while (bt[0] - spb > st - 0.05) bt.unshift(Math.max(st, bt[0] - spb));
+    }
     while (bt[bt.length - 1] < state.duration) bt.push(bt[bt.length - 1] + spb);
     // bt tiene un tiempo más que pulsos: el final del último
     function beatT(i){ return i < 0 ? bt[0] + i * spb : i < bt.length ? bt[i] : bt[bt.length - 1] + (i - bt.length + 1) * spb; }
@@ -1625,7 +1684,8 @@
     var nBeats = Math.max(1, bt.length - 1);
     var beats = [];
     for (var k = 0; k < nBeats; k++) beats.push(chordBetween(bt[k], bt[k + 1]));
-    if (findDownbeat){
+    if (findDownbeat && ct.startManual){ ct.autoDown = 0; }
+    else if (findDownbeat){
       // el "1" del compás: donde caen más cambios de acorde
       var counts = [0, 0, 0, 0];
       for (k = 1; k < nBeats; k++){
@@ -1804,6 +1864,18 @@
     if (!(v >= 50 && v <= 220)){ ctEls.bpm.value = Math.round(ct.bpm); return; }
     // mantener el mismo pulso de referencia y recalcular los compases
     ct.bpm = v; ctBuild(true);
+  });
+  ctEls.startHere.addEventListener("click", function(){
+    if (!state.duration) return;
+    var t = els.audio.currentTime || 0;
+    // quien toca el botón llega un poquito tarde: compensamos ~0.12 s
+    if (!els.audio.paused) t = Math.max(0, t - 0.12);
+    ct.startT = t; ct.startManual = true; ct.shift = 0;
+    setStartLabel(); ctBuild(true);
+  });
+  ctEls.startAuto.addEventListener("click", function(){
+    ct.startT = ct.startAutoT || 0; ct.startManual = false; ct.shift = 0;
+    setStartLabel(); ctBuild(true);
   });
   ctEls.prev.addEventListener("click", function(){ ct.shift -= 1; ctBuild(false); });
   ctEls.next.addEventListener("click", function(){ ct.shift += 1; ctBuild(false); });
