@@ -33,6 +33,7 @@ h1{font:700 clamp(1.45rem,5.5vw,2.1rem)/1.2 var(--brand);margin:16px 0 20px;text
 .clock{font:700 3.2rem var(--mono)}
 .lvl{height:14px;max-width:420px;margin:16px auto 8px;border-radius:7px;background:var(--wire);overflow:hidden}.lvl i{display:block;height:100%;width:0;background:var(--acc)}
 .big{min-height:54px;padding:0 28px;border:0;border-radius:14px;background:var(--acc);color:var(--on);font-weight:700;font-size:1.05rem}
+.stop{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-width:220px;background:#c8372d;color:#fff}.mid .after{margin:12px auto 20px}
 .plain{border:1px solid var(--wire);background:var(--panel);border-radius:10px;min-height:44px;padding:0 14px;font-weight:600}
 .plain[aria-pressed=true]{background:var(--acc-t);border-color:var(--acc);color:var(--acc)}
 .top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
@@ -58,7 +59,7 @@ details{margin-top:16px}summary{cursor:pointer;font-weight:600;color:var(--soft)
 dialog{border:0;border-radius:18px;padding:20px;width:min(420px,calc(100vw - 32px));background:var(--panel);color:var(--ink)}dialog::backdrop{background:rgba(8,11,16,.6)}
 dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
 </style></head><body>
-<header><div class="in"><span class="logo">Acordes al Oído</span><span class="ver">Sencilla · 0.1</span></div></header>
+<header><div class="in"><span class="logo">Acordes al Oído</span><span class="ver">Sencilla · 0.3</span></div></header>
 <main class="in">
 <section id="s-home">
   <h1>¿Qué canción quieres tocar?</h1>
@@ -75,17 +76,20 @@ dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-co
 <section id="s-rec" class="mid" hidden>
   <h1>Escuchando la canción</h1><div class="clock" id="clock">0:00</div>
   <div class="lvl"><i id="lvl"></i></div><p id="lvl-t" aria-live="polite">Déjala sonar hasta donde quieras tocar.</p>
-  <button class="big" id="b-stop">Listo, muéstrame cómo se toca</button>
+  <button class="big stop" id="b-stop"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M5 5h14v14H5z"/></svg>Detener</button>
+  <p class="after">Al detener, la app te muestra cómo se toca.</p><button class="plain" id="b-cancel">Cancelar</button>
 </section>
 <section id="s-work" class="mid" hidden><h1>Buscando los acordes</h1><div class="lvl"><i id="prog"></i></div><p id="prog-t">0%</p></section>
 <section id="s-play" hidden>
   <div class="top"><button class="plain" id="b-new">Otra canción</button><div class="seg" role="group" aria-label="Instrumento"><button data-inst="guitar">Guitarra</button><button data-inst="bass">Bajo</button></div></div>
-  <p class="name" id="name"></p><p class="key" id="key"></p>
+  <p class="name" id="name"></p><p class="key" id="key"></p><p class="key" id="tune" hidden></p>
   <div class="now"><div id="shape"></div><div><div class="chord" id="chord"></div><div class="how" id="how"></div></div><button class="plain fix" id="b-fix" aria-label="Corregir este acorde">Corregir</button></div>
   <div class="sheet" id="sheet"></div>
-  <details><summary>¿La tablatura no va con la canción?</summary>
+  <details><summary>¿No cuadra con la canción?</summary>
     <div class="row"><p>Dale play y toca este botón justo en el primer golpe de la banda.</p><button class="plain" id="b-here">Empieza aquí</button></div>
+    <div class="row"><p>Si al tocar encima todo suena un traste corrido:</p><button class="plain" id="b-dn">Bajar un traste</button><button class="plain" id="b-up">Subir un traste</button></div>
     <div class="row"><p>Si va al doble o a la mitad de rápido:</p><button class="plain" id="b-half">Más despacio (½)</button><button class="plain" id="b-dbl">Más rápido (×2)</button><span id="bpm"></span></div>
+    <div class="row" id="dl-row"><p>Para enviar esta grabación y revisar por qué salió mal:</p><button class="plain" id="b-dl">Guardar la grabación</button></div>
     <div class="row"><p>Si el compás empieza un golpe antes o después:</p><button class="plain" id="b-l">Un golpe antes</button><button class="plain" id="b-r">Un golpe después</button></div>
   </details>
 </section>
@@ -196,6 +200,33 @@ dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-co
 
   // Cromagrama por picos espectrales con interpolación: cada pico se asigna a la nota
   // más cercana solo si cae cerca del centro del semitono (evita que B se cuele como Bb).
+  var TUNE = 0; // desafinación de la canción, en semitonos
+  // Mide cuánto se separan los picos del La 440 (promedio circular de toda la canción)
+  function estimateTuning(samples, sampleRate){
+    var re = new Float32Array(FRAME_SIZE), im = new Float32Array(FRAME_SIZE), mg = new Float32Array(FRAME_SIZE / 2 + 1), sx = 0, sy = 0;
+    var nF = Math.min(160, Math.max(1, Math.floor((samples.length - FRAME_SIZE) / HOP))), step = Math.max(1, (samples.length - FRAME_SIZE) / nF), hz = sampleRate / FRAME_SIZE;
+    for (var f = 0; f < nF; f++){
+      var st = Math.floor(f * step), i;
+      for (i = 0; i < FRAME_SIZE; i++){ re[i] = (samples[st + i] || 0) * hann[i]; im[i] = 0; }
+      fftInPlace(re, im);
+      var top = 0, a = Math.floor(150 / hz), b = Math.floor(2000 / hz);
+      for (i = a - 1; i <= b + 1; i++){ mg[i] = Math.sqrt(re[i] * re[i] + im[i] * im[i]); if (mg[i] > top) top = mg[i]; }
+      for (i = a; i <= b; i++){
+        if (mg[i] < top * 0.08 || mg[i] <= mg[i - 1] || mg[i] < mg[i + 1]) continue;
+        var x = Math.log(mg[i - 1] + 1e-9), y = Math.log(mg[i] + 1e-9), z = Math.log(mg[i + 1] + 1e-9), den = x - 2 * y + z;
+        var ang = 2 * Math.PI * 12 * Math.log2((i + (den ? 0.5 * (x - z) / den : 0)) * hz / 440), w = Math.sqrt(mg[i] / top);
+        sx += w * Math.cos(ang); sy += w * Math.sin(ang);
+      }
+    }
+    return Math.atan2(sy, sx) / (2 * Math.PI);
+  }
+  // baja la frecuencia de muestreo a ~22 kHz: el doble de resolución en las notas graves
+  function halve(x){
+    var h = [-0.0088, 0, 0.0476, 0, -0.1465, 0, 0.6077, 1, 0.6077, 0, -0.1465, 0, 0.0476, 0, -0.0088], n = Math.floor(x.length / 2), o = new Float32Array(n), g = 0, i, k;
+    for (k = 0; k < h.length; k++) g += h[k];
+    for (i = 0; i < n; i++){ var s = 0; for (k = 0; k < h.length; k++) if (h[k]) s += h[k] * (x[2 * i + k - 7] || 0); o[i] = s / g; }
+    return o;
+  }
   function frameChroma(re, im, mags, sampleRate){
     var half = FRAME_SIZE / 2, i;
     for (i = 0; i <= half; i++) mags[i] = Math.sqrt(re[i] * re[i] + im[i] * im[i]);
@@ -216,12 +247,12 @@ dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-co
       var den = a - 2 * b + c, delta = den ? 0.5 * (a - c) / den : 0;
       if (delta > 0.5 || delta < -0.5) delta = 0;
       var freq = (i + delta) * binHz;
-      var midi = 69 + 12 * Math.log2(freq / 440);
+      var midi = 69 + 12 * Math.log2(freq / 440) - TUNE;
       var near = Math.round(midi), dev = Math.abs(midi - near);
       if (dev > 0.35) continue;
       var w = Math.sqrt(m) * (1 - dev * 2);
       // los armónicos altos pesan menos que las fundamentales
-      if (freq > 1800) w *= 0.5;
+      if (freq > 1000) w *= 0.5; if (freq > 2000) w *= 0.4;
       peaks.push({ f: freq, w: w, pc: ((near % 12) + 12) % 12 });
     }
     // Armónicos: con distorsión, el 5º armónico de una nota suena como una tercera mayor
@@ -348,6 +379,8 @@ dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-co
     return new Promise(function(resolve){
       var sampleRate = audioBuffer.sampleRate;
       var samples = downmix(audioBuffer);
+      if (sampleRate > 30000){ samples = halve(samples); sampleRate /= 2; }
+      TUNE = estimateTuning(samples, sampleRate);
       var maxSamples = Math.min(samples.length, MAX_SECONDS * sampleRate);
       var truncated = samples.length > maxSamples;
 
@@ -395,7 +428,7 @@ dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-co
           var quiet = fr.energy < 0.04 * maxEnergySeen;
           // suavizado corto del croma (±2 cuadros) antes de comparar
           var c = new Float32Array(12), bs = new Float32Array(12);
-          for (var w = -2; w <= 2; w++){
+          for (var w = -4; w <= 4; w++){
             var g = frames[f + w]; if (!g) continue;
             var k = w === 0 ? 1 : 0.6;
             for (var p = 0; p < 12; p++){ c[p] += g.chroma[p] * k; bs[p] += g.bass[p] * k; }
@@ -405,7 +438,7 @@ dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-co
           for (var t = 0; t < S; t++){
             var tm = TEMPLATES[t], sc = 0;
             for (p = 0; p < 12; p++) sc += c[p] * tm.vec[p];
-            if (bmax > 0) sc += 0.25 * bs[tm.root] / bmax;
+            if (bmax > 0) sc += 0.15 * bs[tm.root] / bmax;
             sc += DIA[tm.root + tm.quality] || 0;
             row[t] = quiet ? 0 : sc;
           }
@@ -477,7 +510,7 @@ dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-co
 
         estimateBeat(samples, maxSamples, sampleRate, function(p){ if (onProgress) onProgress(0.75 + 0.25 * p); })
           .then(function(beat){
-            resolve({ segments: merged, duration: duration, truncated: truncated, bpm: beat.bpm, beatPhase: beat.phase, env: beat.env, fps: beat.fps,
+            resolve({ tune: Math.round(TUNE * 100), segments: merged, duration: duration, truncated: truncated, bpm: beat.bpm, beatPhase: beat.phase, env: beat.env, fps: beat.fps,
                       low: frames.map(function(fr){ return [fr.t, fr.low]; }) });
           });
       }
@@ -655,7 +688,7 @@ function record(stream,name){
   try{ rec=new MediaRecorder(stream); }catch(e){ stream.getTracks().forEach(function(t){t.stop();}); return fail("Este navegador no puede grabar. Prueba con «Subir la canción»."); }
   rec.ondataavailable=function(e){ if(e.data.size) chunks.push(e.data); };
   rec.onstop=function(){ clearInterval(tick); c.close(); stream.getTracks().forEach(function(t){t.stop();});
-    var b=new Blob(chunks,{type:rec.mimeType}); if(!b.size) return fail("No se grabó nada. Inténtalo otra vez."); load(b,name,true); };
+    if(rec.drop) return show("home"); var b=new Blob(chunks,{type:rec.mimeType}); if(!b.size) return fail("No se grabó nada. Inténtalo otra vez."); load(b,name,true); };
   rec.start(); $("err").hidden=true; show("rec");
   tick=setInterval(function(){ var s=(Date.now()-t0)/1000, m=0; an.getFloatTimeDomainData(d); for(var i=0;i<d.length;i++) m=Math.max(m,Math.abs(d[i]));
     if(m>.01) heard=Date.now();
@@ -664,7 +697,7 @@ function record(stream,name){
     if(s>=MAX_SECONDS) stop(); },100);
 }
 function stop(){ if(rec&&rec.state!=="inactive") rec.stop(); }
-$("b-stop").onclick=stop;
+$("b-stop").onclick=stop; $("b-cancel").onclick=function(){ rec.drop=true; stop(); };
 $("b-mic").onclick=function(){ if(!navigator.mediaDevices||!window.MediaRecorder) return fail("Este navegador no permite grabar. Prueba con «Subir la canción».");
   navigator.mediaDevices.getUserMedia({audio:RAW}).then(function(s){ record(s,"Grabación con el micrófono"); },function(){ fail("La app no tiene permiso para usar el micrófono. Actívalo en el candado, junto a la dirección de la página."); }); };
 if(!navigator.mediaDevices||!navigator.mediaDevices.getDisplayMedia) $("b-tab").hidden=true;
@@ -682,7 +715,8 @@ function load(blob,name,boosted){
       if(!r.segments.some(function(s){return s.quality!=="n";})) return fail("No encontré acordes en ese audio. Graba más cerca de la bocina o sube el archivo de la canción.");
       if(S.url) URL.revokeObjectURL(S.url); S.url=URL.createObjectURL(blob); audio.src=S.url; setBoost(boosted?buf:null);
       S.res=r; S.segs=r.segments; S.bpm=r.bpm; S.start=detectMusicStart(r.env,r.fps); S.manual=false; S.shift=0; S.loop=null; S.listen=false; S.rate=1; S.cur=-1;
-      $("name").textContent=name+(r.truncated?" (primeros "+MAX_SECONDS/60+" minutos)":""); $("t1").textContent=secondsToLabel(r.duration);
+      $("name").textContent=name+(r.truncated?" (primeros "+MAX_SECONDS/60+" minutos)":""); $("t1").textContent=secondsToLabel(r.duration); S.blob=blob; $("dl-row").hidden=!boosted;
+      var tn=Math.abs(r.tune); $("tune").hidden=tn<15; $("tune").textContent="La grabación suena "+tn+" centésimas de semitono más "+(r.tune<0?"baja":"alta")+" que el afinador. Para tocar encima, afina tu instrumento igual.";
       show("play"); build(true); controls(); }); }).catch(function(){ if(job===S.job) fail("No pude leer ese audio. Prueba con un archivo MP3 o WAV."); });
 }
 function prog(p){ $("prog").style.width=$("prog-t").textContent=Math.round(p*100)+"%"; }
@@ -765,6 +799,9 @@ $("fix-one").onclick=function(){fix(false);}; $("fix-all").onclick=function(){fi
 
 // ---------- ajustar ritmo ----------
 $("b-here").onclick=function(){ S.start=Math.max(0,audio.currentTime-(audio.paused?0:.12)); S.manual=true; S.shift=0; build(true); };
+function shift(k){ S.segs.forEach(function(s){ if(s.quality!=="n"){ s.root=(s.root+k+12)%12; s.name=chordLabel(s.root,s.quality); } }); $("key").textContent=keyName(); render(); resetSynth(); }
+$("b-dn").onclick=function(){shift(-1);}; $("b-up").onclick=function(){shift(1);};
+$("b-dl").onclick=function(){ var a=document.createElement("a"),t=S.blob.type; a.href=S.url; a.download="grabacion."+(/mp4/.test(t)?"m4a":/ogg/.test(t)?"ogg":"webm"); a.click(); };
 $("b-half").onclick=function(){ if(S.bpm/2>=35){ S.bpm/=2; build(true); } }; $("b-dbl").onclick=function(){ if(S.bpm*2<=260){ S.bpm*=2; build(true); } };
 $("b-l").onclick=function(){ S.shift--; build(false); }; $("b-r").onclick=function(){ S.shift++; build(false); };
 
@@ -777,8 +814,8 @@ function resetSynth(){ clearInterval(sy.tm); if(sy.ctx) quiet(sy.ctx.currentTime
 function synth(){ if(audio.paused||!S.listen) return; var now=audio.currentTime,base=sy.ctx.currentTime,hz=now+.15,bass=S.inst==="bass",op=OPEN[S.inst];
   S.slots.forEach(function(s,j){ if(s.t>hz||s.t1<=sy.last) return; var c=s.c,ch=j===0||nm(S.slots[j-1].c)!==nm(c),h=bass?[[0]]:STRUM[j%4]; if(!bass){ if((s.t1-s.t)/S.rate<.36) h=h.slice(0,1); if(ch) h=[[0,false,.95]].concat(h.slice(1)); }
     h.forEach(function(q){ var t=s.t+(s.t1-s.t)*q[0]; if(t<=sy.last||t>hz) return; var w=Math.max(base,base+(t-now)/S.rate);
-      if(!c) quiet(w,.05); else if(bass){ quiet(w,.02); var n=notesOf(c)[0],v=pluckReal(sy.ctx,sy.out,"bass",op[n.s]+n.f,w,.8); if(v) sy.v[n.s]=v; }
-      else strum(sy.ctx,sy.room,notesOf(c).map(function(n){return{s:n.s,m:op[n.s]+n.f};}),w,q[1],q[2]*.6,sy.v); }); }); sy.last=hz; }
+      if(!c) quiet(w,.05); else if(bass){ quiet(w,.02); var n=notesOf(c)[0],v=pluckReal(sy.ctx,sy.out,"bass",op[n.s]+n.f+S.res.tune/100,w,.8); if(v) sy.v[n.s]=v; }
+      else strum(sy.ctx,sy.room,notesOf(c).map(function(n){return{s:n.s,m:op[n.s]+n.f+S.res.tune/100};}),w,q[1],q[2]*.6,sy.v); }); }); sy.last=hz; }
 
 // ---------- controles ----------
 function controls(){ audio.playbackRate=S.rate; $("b-speed").textContent="Velocidad "+S.rate*100+"%"; $("b-speed").setAttribute("aria-pressed",String(S.rate!==1)); $("b-loop").setAttribute("aria-pressed",String(!!S.loop));
