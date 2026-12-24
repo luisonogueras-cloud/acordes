@@ -62,7 +62,7 @@ details{margin-top:16px}summary{cursor:pointer;font-weight:600;color:var(--soft)
 dialog{border:0;border-radius:18px;padding:20px;width:min(420px,calc(100vw - 32px));background:var(--panel);color:var(--ink)}dialog::backdrop{background:rgba(8,11,16,.6)}
 dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
 </style></head><body>
-<header><div class="in"><span class="logo">Acordes al Oído</span><span class="ver">Sencilla · 0.4</span></div></header>
+<header><div class="in"><span class="logo">Acordes al Oído</span><span class="ver">Sencilla · 0.5</span></div></header>
 <main class="in">
 <section id="s-home">
   <h1>¿Qué canción quieres tocar?</h1>
@@ -460,7 +460,7 @@ dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-co
       return { m: s + B_LO, hold: hold };
     });
   }
-  var HOLD_R = 1.7, GATE = 0.5;
+  var HOLD_R = 2.0, GATE = 0.5;
   // fuerza de los 3 primeros armónicos de una nota alrededor de t
   function noteLevel(lo, midi, t, d){
     var n = Math.round(d * lo.sr), a = Math.round((t - d / 2) * lo.sr), f = 440 * Math.pow(2, (midi - 69) / 12), e = 0;
@@ -682,7 +682,7 @@ dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-co
     var src = sampleSource(ctx, inst, midi, when);
     if (!src) return null;
     var g = ctx.createGain(), f = ctx.createBiquadFilter();
-    f.type = "lowpass"; f.Q.value = 0.3; f.frequency.value = inst === "bass" ? 4500 : 3800 + 9000 * vel;
+    f.type = "lowpass"; f.Q.value = 0.3; f.frequency.value = inst === "bass" ? 6500 : 3800 + 9000 * vel;
     g.gain.value = vel * (0.9 + Math.random() * 0.2);
     src.connect(f); f.connect(g); g.connect(dest);
     return { src: src, g: g };
@@ -837,12 +837,18 @@ function load(blob,name,boosted){
   blob.arrayBuffer().then(function(b){ var AC=window.AudioContext||window.webkitAudioContext,c=new AC(); return c.decodeAudioData(b).then(function(x){ c.close(); return x; }); }).then(function(buf){
     return analyzeBuffer(buf,prog).then(function(r){ if(job!==S.job) return;
       if(!r.segments.some(function(s){return s.quality!=="n";})) return fail("No encontré acordes en ese audio. Graba más cerca de la bocina o sube el archivo de la canción.");
-      if(S.url) URL.revokeObjectURL(S.url); S.url=URL.createObjectURL(blob); audio.src=S.url; setBoost(boosted?buf:null);
+      if(S.url) URL.revokeObjectURL(S.url); S.url=URL.createObjectURL(toWav(buf,boosted)); audio.src=S.url; setBoost(boosted?buf:null);
       S.res=r; S.segs=r.segments; S.bpm=r.bpm; S.start=detectMusicStart(r.env,r.fps); S.manual=false; S.shift=0; S.loop=null; S.semi=0; S.fixB=[]; S.rate=1; S.cur=-1;
       $("name").textContent=name+(r.truncated?" (primeros "+MAX_SECONDS/60+" minutos)":""); $("t1").textContent=secondsToLabel(r.duration); S.blob=blob; $("dl-row").hidden=!boosted;
       var tn=Math.abs(r.tune); $("tune").hidden=tn<15; $("tune").textContent="La grabación suena "+tn+" centésimas de semitono más "+(r.tune<0?"baja":"alta")+" que el afinador. Para tocar encima, afina tu instrumento igual.";
       show("play"); build(true); controls(); }); }).catch(function(){ if(job===S.job) fail("No pude leer ese audio. Prueba con un archivo MP3 o WAV."); });
 }
+// se reproduce el mismo audio que se analizó: así la tab y la canción no se corren
+function toWav(buf,mono){ var ch=mono?1:Math.min(2,buf.numberOfChannels),n=buf.length,sr=buf.sampleRate,v=new DataView(new ArrayBuffer(44)),out=new Int16Array(n*ch);
+  function w(o,s){ for(var i=0;i<s.length;i++) v.setUint8(o+i,s.charCodeAt(i)); }
+  w(0,"RIFF"); v.setUint32(4,36+n*ch*2,true); w(8,"WAVEfmt "); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,ch,true); v.setUint32(24,sr,true); v.setUint32(28,sr*ch*2,true); v.setUint16(32,ch*2,true); v.setUint16(34,16,true); w(36,"data"); v.setUint32(40,n*ch*2,true);
+  for(var c=0;c<ch;c++){ var d=buf.getChannelData(c); for(var i=0;i<n;i++) out[i*ch+c]=Math.max(-1,Math.min(1,d[i]))*32767; }
+  return new Blob([v.buffer,out.buffer],{type:"audio/wav"}); }
 function prog(p){ $("prog").style.width=$("prog-t").textContent=Math.round(p*100)+"%"; }
 var boost={ctx:null,g:null};
 function setBoost(buf){ var g=1; if(buf){ var d=buf.getChannelData(0),pk=0; for(var i=0;i<d.length;i+=4) pk=Math.max(pk,Math.abs(d[i])); g=pk?Math.max(1,Math.min(10,.9/pk)):1; }
@@ -861,7 +867,7 @@ function chordAt(a,b){ var best=null,ov=0; S.segs.forEach(function(s){ var o=Mat
 function nm(c){ return c?c.name:""; }
 function build(find){
   var r=S.res,spb=60/S.bpm,sf=Math.floor(S.start*r.fps),b=[];
-  if(r.env.length-sf>r.fps*2) b=dpBeats(r.env.subarray(sf),r.fps,S.bpm).map(function(x){return x+sf/r.fps;});
+  if(r.env.length-sf>r.fps*2) b=dpBeats(r.env.subarray(sf),r.fps,S.bpm).map(function(x){return x+sf/r.fps+.5/r.fps*2;});
   if(b.length<2){ b=[]; for(var t=S.start;t<r.duration;t+=spb) b.push(t); if(!b.length) b=[S.start]; }
   if(S.manual){ while(b.length&&b[0]<S.start-spb*.35) b.shift(); if(!b.length||b[0]-S.start>spb*.35) b.unshift(S.start); else b[0]=S.start; }
   else while(b[0]-spb>S.start-.05) b.unshift(Math.max(S.start,b[0]-spb));
@@ -875,10 +881,15 @@ function build(find){
   hear(); S.loop=null; $("bpm").textContent=Math.round(S.bpm)+" golpes por minuto"; $("key").textContent=keyName(); render(); resetSynth(); controls();
 }
 // Escucha la línea del bajo: 2 casillas por golpe, 4 si la canción es lenta
-function hear(){
-  var q=S.q=S.bpm<80?4:2, cells=[];
+function cellsFor(q){ var cells=[];
   S.slots.forEach(function(s,j){ var c=s.c&&{root:(s.c.root-S.semi+120)%12,quality:s.c.quality},first=!!s.c&&(j===0||nm(S.slots[j-1].c)!==nm(s.c)); for(var i=0;i<q;i++) cells.push({t:s.t+(s.t1-s.t)*i/q,t1:s.t+(s.t1-s.t)*(i+1)/q,c:c,first:first&&i===0}); });
-  var ln=bassLine(S.res.lo,S.res.tune/100,cells);
+  return cells; }
+function hear(){
+  var q=S.bpm<125?4:2, cells=cellsFor(q), ln=bassLine(S.res.lo,S.res.tune/100,cells);
+  if(q===4){ // ¿de verdad hay notas entre las corcheas? Si son pocas, son ruido
+    var odd=0,all=0; ln.forEach(function(n,i){ if(n&&!n.hold){ all++; if(i%2) odd++; } }); S.odd=odd/Math.max(1,all);
+    if(S.odd<ODD){ q=2; cells=cellsFor(2); ln=bassLine(S.res.lo,S.res.tune/100,cells); } }
+  S.q=q;
   ln.forEach(function(n){ if(n){ n.m+=S.semi; while(n.m<28) n.m+=12; } });
   S.fixB.forEach(function(x){ for(var i=0;i<cells.length;i++) if(x.t>=cells[i].t&&x.t<cells[i].t1){ ln[i]=x.m===null?null:{m:x.m,hold:false}; break; } });
   // tras un silencio o un cambio de nota siempre hay un golpe nuevo
@@ -886,6 +897,7 @@ function hear(){
   var on=ln.filter(Boolean),fg=bassFingers(on.map(function(n){return n.m;})); on.forEach(function(n,i){ n.s=fg[i].s; n.f=fg[i].f; });
   S.slots.forEach(function(s,j){ s.b=ln.slice(j*q,j*q+q); });
 }
+var ODD=.35;
 function lineOn(){ return S.inst==="bass"&&S.line; }
 function hits(j){ var c=S.slots[j].c, ch=j===0||nm(S.slots[j-1].c)!==nm(c); return !!c&&(S.inst==="bass"||ch||j%2===0); }
 function render(){
@@ -951,7 +963,7 @@ $("fix-one").onclick=function(){fix(false);}; $("fix-all").onclick=function(){fi
 $("b-here").onclick=function(){ S.start=Math.max(0,audio.currentTime-(audio.paused?0:.12)); S.manual=true; S.shift=0; build(true); };
 function shift(k){ S.semi+=k; S.fixB.forEach(function(x){ if(x.m!==null) x.m=Math.max(28,x.m+k); }); S.segs.forEach(function(s){ if(s.quality!=="n"){ s.root=(s.root+k+12)%12; s.name=chordLabel(s.root,s.quality); } }); $("key").textContent=keyName(); hear(); render(); resetSynth(); }
 $("b-dn").onclick=function(){shift(-1);}; $("b-up").onclick=function(){shift(1);};
-$("b-dl").onclick=function(){ var a=document.createElement("a"),t=S.blob.type; a.href=S.url; a.download="grabacion."+(/mp4/.test(t)?"m4a":/ogg/.test(t)?"ogg":"webm"); a.click(); };
+$("b-dl").onclick=function(){ var a=document.createElement("a"),t=S.blob.type; a.href=URL.createObjectURL(S.blob); a.download="grabacion."+(/mp4/.test(t)?"m4a":/ogg/.test(t)?"ogg":"webm"); a.click(); };
 $("b-half").onclick=function(){ if(S.bpm/2>=35){ S.bpm/=2; build(true); } }; $("b-dbl").onclick=function(){ if(S.bpm*2<=260){ S.bpm*=2; build(true); } };
 $("b-l").onclick=function(){ S.shift--; build(false); }; $("b-r").onclick=function(){ S.shift++; build(false); };
 
@@ -959,16 +971,14 @@ $("b-l").onclick=function(){ S.shift--; build(false); }; $("b-r").onclick=functi
 var sy={ctx:null,out:null,room:null,v:{},last:-1,tm:0};
 function quiet(at,tau){ Object.keys(sy.v).forEach(function(k){ damp(sy.v,k,at,tau); }); }
 function startSynth(){
-  if(!sy.ctx){ var x=sy.ctx=new (window.AudioContext||window.webkitAudioContext)(),c=x.createDynamicsCompressor(); c.threshold.value=-14; c.ratio.value=4; sy.out=x.createGain(); sy.out.gain.value=.9; sy.out.connect(c); c.connect(x.destination); sy.room=makeRoom(x,sy.out);
-    // bajo: amplificador con un poco de saturación; crea armónicos que sí se oyen en la bocina de un celular
-    sy.bass=x.createGain(); var ws=x.createWaveShaper(),cv=new Float32Array(1025),hp=x.createBiquadFilter(),lp=x.createBiquadFilter(),wet=x.createGain(),dry=x.createGain();
-    for(var i=0;i<1025;i++){ var u=i/512-1; cv[i]=Math.tanh(3.2*u+.35)-Math.tanh(.35); } ws.curve=cv; ws.oversample="2x"; hp.type="highpass"; hp.frequency.value=160; lp.type="lowpass"; lp.frequency.value=2400; wet.gain.value=.75; dry.gain.value=.65;
-    sy.bass.connect(dry); dry.connect(sy.out); sy.bass.connect(ws); ws.connect(hp); hp.connect(lp); lp.connect(wet); wet.connect(sy.out); }
+  if(!sy.ctx){ var x=sy.ctx=new (window.AudioContext||window.webkitAudioContext)(),c=x.createDynamicsCompressor(); c.threshold.value=-8; c.ratio.value=6; sy.out=x.createGain(); sy.out.gain.value=.8; sy.out.connect(c); c.connect(x.destination); sy.room=makeRoom(x,sy.out);
+    // bajo: la cuerda grabada, limpia; solo se realzan los medios para que se oiga en bocinas chicas
+    sy.bass=x.createGain(); sy.bass.gain.value=.8; var eq=x.createBiquadFilter(); eq.type="peaking"; eq.frequency.value=420; eq.Q.value=.6; eq.gain.value=6; sy.bass.connect(eq); eq.connect(sy.out); }
   sy.ctx.resume(); }
 function resetSynth(){ clearInterval(sy.tm); if(sy.ctx) quiet(sy.ctx.currentTime,.02); audio.muted=S.ear==="inst"; audio.volume=S.ear==="both"?.55:1; if(S.ear==="song"||audio.paused) return;
   startSynth();
-  sy.last=audio.currentTime-.06; sy.tm=setInterval(synth,40); synth(); }
-function synth(){ if(audio.paused||S.ear==="song") return; var now=audio.currentTime,base=sy.ctx.currentTime,hz=now+.15,bass=S.inst==="bass",op=OPEN[S.inst];
+  sy.off=null; sy.last=audio.currentTime-.06; sy.tm=setInterval(synth,40); synth(); }
+function synth(){ if(audio.paused||S.ear==="song") return; var base=sy.ctx.currentTime,raw=base-audio.currentTime/S.rate; if(sy.off===null||Math.abs(raw-sy.off)>.15) sy.off=raw; else sy.off+=(raw<sy.off?.3:.01)*(raw-sy.off); var now=(base-sy.off)*S.rate,hz=now+.2*S.rate,bass=S.inst==="bass",op=OPEN[S.inst];
   S.slots.forEach(function(s,j){ if(s.t>hz||s.t1<=sy.last) return;
     if(lineOn()){ s.b.forEach(function(n,i){ var t=s.t+(s.t1-s.t)*i/S.q; if(t<=sy.last||t>hz||(n&&n.hold)) return; var w=Math.max(base,base+(t-now)/S.rate); quiet(w,.02); if(n){ var v=pluckReal(sy.ctx,sy.bass,"bass",n.m+S.res.tune/100,w,i%2?.72:.85); if(v) sy.v[n.s]=v; } }); return; }
     var c=s.c,ch=j===0||nm(S.slots[j-1].c)!==nm(c),h=bass?[[0]]:STRUM[j%4]; if(!bass){ if((s.t1-s.t)/S.rate<.36) h=h.slice(0,1); if(ch) h=[[0,false,.95]].concat(h.slice(1)); }
