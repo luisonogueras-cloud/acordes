@@ -62,7 +62,7 @@ details{margin-top:16px}summary{cursor:pointer;font-weight:600;color:var(--soft)
 dialog{border:0;border-radius:18px;padding:20px;width:min(420px,calc(100vw - 32px));background:var(--panel);color:var(--ink)}dialog::backdrop{background:rgba(8,11,16,.6)}
 dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
 </style></head><body>
-<header><div class="in"><span class="logo">Acordes al Oído</span><span class="ver">Sencilla · 0.5</span></div></header>
+<header><div class="in"><span class="logo">Acordes al Oído</span><span class="ver">Sencilla · 0.7</span></div></header>
 <main class="in">
 <section id="s-home">
   <h1>¿Qué canción quieres tocar?</h1>
@@ -442,16 +442,28 @@ dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-co
     for (j = 1; j <= N; j++) if (score[j] > score[st]) st = j;
     for (j = cells.length - 1; j >= 0; j--){ path[j] = st; st = back[j][st]; }
     // ¿se volvió a tocar la cuerda o la nota sigue sonando?
-    var peak = 0, gone = false;
+    var peak = 0, gone = false, again = [], reps = 0;
+    path.forEach(function(s, q){
+      if (s === REST || !q || path[q - 1] !== s) return;
+      var c = [], best = 0, i, u;
+      for (i = 0; i < 22; i++) c.push(noteLevel(lo, s + B_LO + tune, cells[q].t - 0.09 + i * 0.01, 0.07));
+      for (i = 2; i < 14; i++){ var mx = 0; for (u = i + 1; u < Math.min(22, i + 8); u++) mx = Math.max(mx, c[u]); best = Math.max(best, mx / (c[i] + 1e-9)); }
+      again[q] = best; if (best >= HOLD_R) reps++;
+    });
+    var nRep = again.filter(function(x){ return x !== undefined; }).length, steady = nRep > 20 && reps / nRep > STEADY, need = [];
+    // Por tramos: si la misma nota dura varias casillas y casi todas muestran un golpe, son
+    // corcheas seguidas (típico del rock) y se confía en golpes más suaves.
+    for (var q0 = 0; q0 < path.length;){
+      var q1 = q0 + 1; while (q1 < path.length && path[q1] === path[q0]) q1++;
+      var run = again.slice(q0 + 1, q1).sort(function(a, b){ return a - b; }), soft = steady || (run.length >= 3 && run[Math.floor((run.length - 1) / 2)] >= RUN_MED);
+      for (; q0 < q1; q0++) need[q0] = soft ? HOLD_SOFT : HOLD_R;
+    }
     return path.map(function(s, q){
       if (s === REST) return null;
       var hold = false;
       if (q && path[q - 1] === s){
         // al volver a tocar, la cuerda se apaga un instante y vuelve a sonar
-        var c = [], best = 0, i, u;
-        for (i = 0; i < 22; i++) c.push(noteLevel(lo, s + B_LO + tune, cells[q].t - 0.09 + i * 0.01, 0.07));
-        for (i = 2; i < 14; i++){ var mx = 0; for (u = i + 1; u < Math.min(22, i + 8); u++) mx = Math.max(mx, c[u]); best = Math.max(best, mx / (c[i] + 1e-9)); }
-        hold = best < HOLD_R;
+        hold = again[q] < need[q];
       }
       var lv = noteLevel(lo, s + B_LO + tune, (cells[q].t + cells[q].t1) / 2, 0.1);
       if (!q || path[q - 1] !== s) peak = lv;
@@ -460,7 +472,7 @@ dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-co
       return { m: s + B_LO, hold: hold };
     });
   }
-  var HOLD_R = 2.0, GATE = 0.5;
+  var HOLD_R = 2.0, GATE = 0.5, STEADY = 0.62, HOLD_SOFT = 1.35, RUN_MED = 1.6;
   // fuerza de los 3 primeros armónicos de una nota alrededor de t
   function noteLevel(lo, midi, t, d){
     var n = Math.round(d * lo.sr), a = Math.round((t - d / 2) * lo.sr), f = 440 * Math.pow(2, (midi - 69) / 12), e = 0;
@@ -544,9 +556,25 @@ dialog h2{margin:0 0 12px;font-size:1.15rem}.roots{display:grid;grid-template-co
         [[0, "maj"], [2, "min"], [4, "min"], [5, "maj"], [7, "maj"], [9, "min"]].forEach(function(d){ DIA[((key + d[0]) % 12) + d[1]] = 0.07; });
         DIA[((key + 10) % 12) + "maj"] = 0.035; // bVII, típico del rock
         DIA[((key + 4) % 12) + "maj"] = 0.02;  // III (dominante de la relativa menor)
+        // El tono se mide por tramos (±12 s): muchas canciones suben medio tono al final
+        var DIAS = [], span = Math.max(1, Math.round(4 * sampleRate / HOP)), nT = Math.ceil(totalFrames / span), part = [];
+        for (var tr = 0; tr < nT; tr++){ var pt = new Float32Array(12); for (ff = tr * span; ff < Math.min(totalFrames, (tr + 1) * span); ff++) for (pq = 0; pq < 12; pq++) pt[pq] += frames[ff].chroma[pq] + 0.6 * frames[ff].bass[pq]; part.push(pt); }
+        var fit = part.map(function(_, i){
+          var v = new Float32Array(12), out = [], mean = 0, sd = 0; for (var d = -3; d <= 3; d++) if (part[i + d]) for (var q = 0; q < 12; q++) v[q] += part[i + d][q];
+          for (var k = 0; k < 12; k++){ var c = 0; for (q = 0; q < 12; q++) c += v[(q + k) % 12] * KP[q]; out.push(c); mean += c / 12; }
+          out.forEach(function(c){ sd += (c - mean) * (c - mean) / 12; }); sd = Math.sqrt(sd) || 1; return out.map(function(c){ return (c - mean) / sd; });
+        });
+        // camino de tonos más probable; cambiar de tono cuesta, para no saltar por un acorde suelto
+        var ks = fit[0].slice(), kb = [];
+        for (var a1 = 1; a1 < nT; a1++){ var bk = ks.indexOf(Math.max.apply(null, ks)), nk = [], bb = []; for (kk = 0; kk < 12; kk++){ var go = ks[bk] - 2.5 > ks[kk]; nk.push((go ? ks[bk] - 2.5 : ks[kk]) + fit[a1][kk]); bb.push(go ? bk : kk); } ks = nk; kb[a1] = bb; }
+        var kc = ks.indexOf(Math.max.apply(null, ks));
+        for (a1 = nT - 1; a1 >= 0; a1--){
+          var D = {}; [[0, "maj"], [2, "min"], [4, "min"], [5, "maj"], [7, "maj"], [9, "min"]].forEach(function(d){ D[((kc + d[0]) % 12) + d[1]] = 0.07; });
+          D[((kc + 10) % 12) + "maj"] = 0.035; D[((kc + 4) % 12) + "maj"] = 0.02; DIAS[a1] = D; if (a1) kc = kb[a1][kc];
+        }
         var em = new Array(totalFrames);
         for (var f = 0; f < totalFrames; f++){
-          var fr = frames[f], row = new Float32Array(S + 1);
+          var fr = frames[f], row = new Float32Array(S + 1); DIA = DIAS[Math.floor(f / span)];
           var quiet = fr.energy < 0.04 * maxEnergySeen;
           // suavizado corto del croma (±2 cuadros) antes de comparar
           var c = new Float32Array(12), bs = new Float32Array(12);
@@ -838,7 +866,7 @@ function load(blob,name,boosted){
     return analyzeBuffer(buf,prog).then(function(r){ if(job!==S.job) return;
       if(!r.segments.some(function(s){return s.quality!=="n";})) return fail("No encontré acordes en ese audio. Graba más cerca de la bocina o sube el archivo de la canción.");
       if(S.url) URL.revokeObjectURL(S.url); S.url=URL.createObjectURL(toWav(buf,boosted)); audio.src=S.url; setBoost(boosted?buf:null);
-      S.res=r; S.segs=r.segments; S.bpm=r.bpm; S.start=detectMusicStart(r.env,r.fps); S.manual=false; S.shift=0; S.loop=null; S.semi=0; S.fixB=[]; S.rate=1; S.cur=-1;
+      S.res=r; S.segs=r.segments; S.bpm=r.bpm; S.start=introStart(r,detectMusicStart(r.env,r.fps)); S.manual=false; S.shift=0; S.loop=null; S.semi=0; S.fixB=[]; S.rate=1; S.cur=-1;
       $("name").textContent=name+(r.truncated?" (primeros "+MAX_SECONDS/60+" minutos)":""); $("t1").textContent=secondsToLabel(r.duration); S.blob=blob; $("dl-row").hidden=!boosted;
       var tn=Math.abs(r.tune); $("tune").hidden=tn<15; $("tune").textContent="La grabación suena "+tn+" centésimas de semitono más "+(r.tune<0?"baja":"alta")+" que el afinador. Para tocar encima, afina tu instrumento igual.";
       show("play"); build(true); controls(); }); }).catch(function(){ if(job===S.job) fail("No pude leer ese audio. Prueba con un archivo MP3 o WAV."); });
@@ -849,6 +877,15 @@ function toWav(buf,mono){ var ch=mono?1:Math.min(2,buf.numberOfChannels),n=buf.l
   w(0,"RIFF"); v.setUint32(4,36+n*ch*2,true); w(8,"WAVEfmt "); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,ch,true); v.setUint32(24,sr,true); v.setUint32(28,sr*ch*2,true); v.setUint16(32,ch*2,true); v.setUint16(34,16,true); w(36,"data"); v.setUint32(40,n*ch*2,true);
   for(var c=0;c<ch;c++){ var d=buf.getChannelData(c); for(var i=0;i<n;i++) out[i*ch+c]=Math.max(-1,Math.min(1,d[i]))*32767; }
   return new Blob([v.buffer,out.buffer],{type:"audio/wav"}); }
+// Un intro de teclado o cuerdas no tiene golpes, pero sí acordes: se incluye si antes de la banda
+// hay al menos 2 acordes distintos, largos, que después también usa la canción. Un efecto que sube no cumple eso.
+function introStart(r,at){
+  if(at<2) return at;
+  var later={},names={},len=0,first=at;
+  r.segments.forEach(function(s){ if(s.quality!=="n"&&s.start>=at-.5) later[s.name]=1; });
+  r.segments.forEach(function(s){ var d=Math.min(s.end,at)-s.start; if(s.quality==="n"||s.start>=at-.5||d<1.2||!later[s.name]) return; names[s.name]=1; len+=d; first=Math.min(first,s.start); });
+  return Object.keys(names).length>=2&&len>=.6*(at-first)?first:at;
+}
 function prog(p){ $("prog").style.width=$("prog-t").textContent=Math.round(p*100)+"%"; }
 var boost={ctx:null,g:null};
 function setBoost(buf){ var g=1; if(buf){ var d=buf.getChannelData(0),pk=0; for(var i=0;i<d.length;i+=4) pk=Math.max(pk,Math.abs(d[i])); g=pk?Math.max(1,Math.min(10,.9/pk)):1; }
@@ -875,7 +912,7 @@ function build(find){
   var ch=[]; for(var i=0;i<b.length-1;i++) ch.push(chordAt(b[i],b[i+1]));
   if(find){ S.down=0; if(!S.manual){ var n=[0,0,0,0]; for(i=1;i<ch.length;i++) if(nm(ch[i])!==nm(ch[i-1])) n[i%4]++; S.down=n.indexOf(Math.max.apply(null,n)); } }
   var d=((S.down+S.shift)%4+4)%4, off=d?d-4:0; S.slots=[];
-  for(var j=off;j<ch.length||(j-off)%4;j++) S.slots.push({c:ch[j]||null,t:j<0?b[0]+j*spb:j<b.length?b[j]:b[b.length-1]+(j-b.length+1)*spb,t1:j+1<0?b[0]+(j+1)*spb:j+1<b.length?b[j+1]:b[b.length-1]+(j-b.length+2)*spb});
+  for(var j=off;j<ch.length||(j-off)%4;j++) S.slots.push({c:ch[j]||(j<0?chordAt(b[0]+j*spb,b[0]+(j+1)*spb):null),t:j<0?b[0]+j*spb:j<b.length?b[j]:b[b.length-1]+(j-b.length+1)*spb,t1:j+1<0?b[0]+(j+1)*spb:j+1<b.length?b[j+1]:b[b.length-1]+(j-b.length+2)*spb});
   while(S.slots.length>4&&!S.slots.slice(0,4).some(function(s){return s.c;})) S.slots.splice(0,4);
   while(S.slots.length>4&&!S.slots.slice(-4).some(function(s){return s.c;})) S.slots.splice(-4);
   hear(); S.loop=null; $("bpm").textContent=Math.round(S.bpm)+" golpes por minuto"; $("key").textContent=keyName(); render(); resetSynth(); controls();
